@@ -16,8 +16,19 @@ IOS_VER := 16.5
 SDK ?= /tmp/theos-sdks/iPhoneOS16.5.sdk
 ZIG ?= $(shell command -v zig 2>/dev/null)
 
-PROJ_MM   := main nyxlog
-PROJ_OBJS := $(addprefix $(WORK)/,$(addsuffix .o,$(PROJ_MM)))
+# Source files: main.m + nyxlog.mm
+PROJ_C    := main
+PROJ_MM   := nyxlog
+PROJ_OBJS := $(addprefix $(WORK)/,$(addsuffix .o,$(PROJ_C) $(PROJ_MM)))
+
+CFLAGS_C := -target $(TARGET)$(MIN_IOS) \
+            -arch $(ARCH) \
+            -isysroot $(SDK) \
+            -isystem $(SDK)/usr/include \
+            -F$(SDK)/System/Library/Frameworks \
+            -O2 -fvisibility=hidden \
+            -I$(SRC) \
+            -x objective-c -fno-objc-arc -c
 
 CFLAGS_MM := -target $(TARGET)$(MIN_IOS) \
              -arch $(ARCH) \
@@ -28,7 +39,6 @@ CFLAGS_MM := -target $(TARGET)$(MIN_IOS) \
              -I$(SRC) \
              -x objective-c++ -fno-objc-arc -c
 
-# -adhoc_codesign = built-in ad-hoc signing, no ldid needed
 LDFLAGS := -dylib -arch $(ARCH) \
            -platform_version ios $(MIN_IOS) $(IOS_VER) \
            -undefined dynamic_lookup \
@@ -67,11 +77,7 @@ setup-lld:
 	for c in /usr/lib/llvm-*/bin/ld64.lld /usr/bin/ld64.lld /usr/bin/ld64.lld-*; do \
 	    if [ -x "$$c" ] && "$$c" --version >/dev/null 2>&1; then FOUND="$$c"; break; fi; \
 	done; \
-	if [ -z "$$FOUND" ]; then \
-	    echo "ERROR: no ld64.lld found"; \
-	    echo "  tried: /usr/lib/llvm-*/bin/ld64.lld, /usr/bin/ld64.lld"; \
-	    exit 1; \
-	fi; \
+	[ -n "$$FOUND" ] || { echo "ERROR: no ld64.lld found"; exit 1; }; \
 	echo "export LLD_BIN=\"$$FOUND\"" >> $(LD64_ENV); \
 	. $(LD64_ENV) && "$$LLD_BIN" --version | head -1
 
@@ -79,10 +85,20 @@ check: setup
 	@printf "zig     : "; $(ZIG) version
 	@printf "iOS SDK : "; [ -d "$(SDK)" ] && echo ok || echo MISSING
 	@printf "lld     : "; . $(LD64_ENV) 2>/dev/null && echo "$$LLD_BIN" || echo MISSING
+	@printf "src/.m  : "; ls $(SRC)/*.m 2>/dev/null | wc -l
+	@printf "src/.mm : "; ls $(SRC)/*.mm 2>/dev/null | wc -l
 
 $(WORK):
 	@mkdir -p $(WORK)
 
+# Objective-C (.m) — main.m
+$(WORK)/%.o: $(SRC)/%.m | setup-zig setup-sdk $(WORK)
+	@printf "[cc] %-12s " "$*.m"
+	@$(ZIG) cc $(CFLAGS_C) $< -o $@ 2>$(WORK)/$*.err \
+	    || { printf "FAILED\n"; head -40 $(WORK)/$*.err; exit 1; }
+	@printf "ok\n"
+
+# Objective-C++ (.mm) — nyxlog.mm
 $(WORK)/%.o: $(SRC)/%.mm | setup-zig setup-sdk $(WORK)
 	@printf "[cc] %-12s " "$*.mm"
 	@$(ZIG) c++ $(CFLAGS_MM) $< -o $@ 2>$(WORK)/$*.err \
@@ -101,7 +117,7 @@ $(OUT): $(PROJ_OBJS) | setup-lld
 	@file $@
 	@lipo -archs $@ 2>/dev/null || true
 	@ls -lh $@
-	@echo "✓ built with ad-hoc signature (no ldid)"
+	@echo "✓ built with ad-hoc signature"
 
 clean:
 	@rm -rf $(WORK) $(OUT)

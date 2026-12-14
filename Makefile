@@ -28,18 +28,20 @@ CFLAGS_MM := -target $(TARGET)$(MIN_IOS) \
              -I$(SRC) \
              -x objective-c++ -fno-objc-arc -c
 
+# -adhoc_codesign = built-in ad-hoc signing, no ldid needed
 LDFLAGS := -dylib -arch $(ARCH) \
            -platform_version ios $(MIN_IOS) $(IOS_VER) \
            -undefined dynamic_lookup \
            -install_name @executable_path/Frameworks/NyxClassDump.dylib \
+           -adhoc_codesign \
            -x -S
 
-.PHONY: all build clean setup check sign setup-zig setup-sdk setup-lld
+.PHONY: all build clean setup check setup-zig setup-sdk setup-lld
 
 all: setup
 	@$(MAKE) build
 
-build: $(OUT) sign
+build: $(OUT)
 
 setup: setup-zig setup-sdk setup-lld
 	@echo "[setup] ok"
@@ -50,28 +52,28 @@ setup-zig:
 
 setup-sdk:
 	@if [ ! -d "$(SDK)" ]; then \
+	    echo "[setup] downloading iOS SDK"; \
 	    rm -rf /tmp/theos-sdks; \
 	    git clone --filter=blob:none --sparse --depth 1 \
 	        https://github.com/theos/sdks /tmp/theos-sdks; \
 	    git -C /tmp/theos-sdks sparse-checkout set iPhoneOS$(IOS_VER).sdk; \
 	fi
+	@test -d "$(SDK)" || { echo "ERROR: iOS SDK missing"; exit 1; }
 	@echo "[check] iOS SDK: $(SDK)"
 
 setup-lld:
-	@mkdir -p $(WORK); rm -f $(LD64_ENV) $(WORK)/ld64.lld; \
+	@mkdir -p $(WORK); rm -f $(LD64_ENV); \
 	FOUND=""; \
 	for c in /usr/lib/llvm-*/bin/ld64.lld /usr/bin/ld64.lld /usr/bin/ld64.lld-*; do \
 	    if [ -x "$$c" ] && "$$c" --version >/dev/null 2>&1; then FOUND="$$c"; break; fi; \
 	done; \
 	if [ -z "$$FOUND" ]; then \
-	    for d in /usr/lib/llvm-*/bin/lld /usr/bin/lld /usr/bin/lld-[0-9]*; do \
-	        [ -x "$$d" ] || continue; \
-	        ln -sf "$$d" $(WORK)/ld64.lld; \
-	        if $(WORK)/ld64.lld --version >/dev/null 2>&1; then FOUND="$(WORK)/ld64.lld"; break; fi; \
-	    done; \
+	    echo "ERROR: no ld64.lld found"; \
+	    echo "  tried: /usr/lib/llvm-*/bin/ld64.lld, /usr/bin/ld64.lld"; \
+	    exit 1; \
 	fi; \
-	[ -n "$$FOUND" ] || { echo "ERROR: lld not found"; exit 1; }; \
-	echo "export LLD_BIN=\"$$FOUND\"" >> $(LD64_ENV)
+	echo "export LLD_BIN=\"$$FOUND\"" >> $(LD64_ENV); \
+	. $(LD64_ENV) && "$$LLD_BIN" --version | head -1
 
 check: setup
 	@printf "zig     : "; $(ZIG) version
@@ -88,21 +90,18 @@ $(WORK)/%.o: $(SRC)/%.mm | setup-zig setup-sdk $(WORK)
 	@printf "ok\n"
 
 $(OUT): $(PROJ_OBJS) | setup-lld
-	@echo "LINK $(notdir $@)"
+	@echo ""
+	@echo "═══════════════════════════════════════════════════════════"
+	@echo " LINK   $(notdir $@)  [$(ARCH)]"
+	@echo "═══════════════════════════════════════════════════════════"
 	@test -f $(LD64_ENV) || { echo "ERROR: lld missing"; exit 1; }
 	@rm -f $@
 	@. $(LD64_ENV) && "$$LLD_BIN" $(LDFLAGS) -o $@ $(PROJ_OBJS) 2>$(WORK)/link.err \
 	    || { echo "LINK FAILED"; head -30 $(WORK)/link.err; exit 1; }
 	@file $@
+	@lipo -archs $@ 2>/dev/null || true
 	@ls -lh $@
-
-sign: $(OUT)
-	@if [ -f "$(HERE)/entitlements.plist" ]; then \
-	    ldid -S"$(HERE)/entitlements.plist" $(OUT); \
-	else \
-	    ldid -S $(OUT); \
-	fi
-	@echo "[sign] ok"
+	@echo "✓ built with ad-hoc signature (no ldid)"
 
 clean:
 	@rm -rf $(WORK) $(OUT)

@@ -8,21 +8,25 @@ WORK     := $(HERE)/.build
 OUT      := $(HERE)/NyxClassDump.dylib
 LD64_ENV := $(WORK)/ld64.env
 
-ARCH    := arm64
-TARGET  := arm64-ios
-MIN_IOS := 14.0
-IOS_VER := 16.5
+# ══════════════════════════════════════════════════════════════════
+# Target — zig uses aarch64-ios.X.Y (NOT arm64-iosX.Y)
+# ══════════════════════════════════════════════════════════════════
+ARCH       := arm64
+ZIG_TARGET := aarch64-ios
+MIN_IOS    := 14.0
+IOS_VER    := 16.5
 
 SDK ?= /tmp/theos-sdks/iPhoneOS16.5.sdk
 ZIG ?= $(shell command -v zig 2>/dev/null)
 
-# Source files: main.m + nyxlog.mm
 PROJ_C    := main
 PROJ_MM   := nyxlog
 PROJ_OBJS := $(addprefix $(WORK)/,$(addsuffix .o,$(PROJ_C) $(PROJ_MM)))
 
-CFLAGS_C := -target $(TARGET)$(MIN_IOS) \
-            -arch $(ARCH) \
+# ══════════════════════════════════════════════════════════════════
+# CFLAGS — zig cc uses -target aarch64-ios.14.0
+# ══════════════════════════════════════════════════════════════════
+CFLAGS_C := -target $(ZIG_TARGET).$(MIN_IOS) \
             -isysroot $(SDK) \
             -isystem $(SDK)/usr/include \
             -F$(SDK)/System/Library/Frameworks \
@@ -30,8 +34,7 @@ CFLAGS_C := -target $(TARGET)$(MIN_IOS) \
             -I$(SRC) \
             -x objective-c -fno-objc-arc -c
 
-CFLAGS_MM := -target $(TARGET)$(MIN_IOS) \
-             -arch $(ARCH) \
+CFLAGS_MM := -target $(ZIG_TARGET).$(MIN_IOS) \
              -isysroot $(SDK) \
              -isystem $(SDK)/usr/include \
              -F$(SDK)/System/Library/Frameworks \
@@ -39,6 +42,10 @@ CFLAGS_MM := -target $(TARGET)$(MIN_IOS) \
              -I$(SRC) \
              -x objective-c++ -fno-objc-arc -c
 
+# ══════════════════════════════════════════════════════════════════
+# LDFLAGS — ld64.lld uses -arch arm64 (NOT -target)
+# ld64.lld is a Mach-O linker, uses Apple-style flags
+# ══════════════════════════════════════════════════════════════════
 LDFLAGS := -dylib -arch $(ARCH) \
            -platform_version ios $(MIN_IOS) $(IOS_VER) \
            -undefined dynamic_lookup \
@@ -85,20 +92,19 @@ check: setup
 	@printf "zig     : "; $(ZIG) version
 	@printf "iOS SDK : "; [ -d "$(SDK)" ] && echo ok || echo MISSING
 	@printf "lld     : "; . $(LD64_ENV) 2>/dev/null && echo "$$LLD_BIN" || echo MISSING
+	@printf "target  : "; echo "$(ZIG_TARGET).$(MIN_IOS)"
 	@printf "src/.m  : "; ls $(SRC)/*.m 2>/dev/null | wc -l
 	@printf "src/.mm : "; ls $(SRC)/*.mm 2>/dev/null | wc -l
 
 $(WORK):
 	@mkdir -p $(WORK)
 
-# Objective-C (.m) — main.m
 $(WORK)/%.o: $(SRC)/%.m | setup-zig setup-sdk $(WORK)
 	@printf "[cc] %-12s " "$*.m"
 	@$(ZIG) cc $(CFLAGS_C) $< -o $@ 2>$(WORK)/$*.err \
 	    || { printf "FAILED\n"; head -40 $(WORK)/$*.err; exit 1; }
 	@printf "ok\n"
 
-# Objective-C++ (.mm) — nyxlog.mm
 $(WORK)/%.o: $(SRC)/%.mm | setup-zig setup-sdk $(WORK)
 	@printf "[cc] %-12s " "$*.mm"
 	@$(ZIG) c++ $(CFLAGS_MM) $< -o $@ 2>$(WORK)/$*.err \

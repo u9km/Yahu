@@ -24,39 +24,93 @@ jobs:
 
       - name: Install zig
         run: |
+          set -e
           pip install -q ziglang==0.13.0
           ZIG=$(python3 -c "import ziglang,os;print(os.path.join(os.path.dirname(ziglang.__file__),'zig'))")
+          test -x "$ZIG" || { echo "ERROR: zig binary missing"; exit 1; }
           sudo ln -sf "$ZIG" /usr/local/bin/zig
           zig version
 
-      - name: Install lld + ldid
+      - name: Install ld64.lld (no ldid needed)
         run: |
+          set -e
+          # lld ships with the OS toolchain in ubuntu-latest
           sudo apt-get install -y lld 2>/dev/null || \
-            sudo apt-get install -y lld-18 2>/dev/null || true
-          if ! command -v ldid >/dev/null 2>&1; then
-            git clone --depth 1 https://github.com/ProcursusTeam/ldid /tmp/ldid
-            cd /tmp/ldid && make CXX=clang++ CC=clang
-            sudo cp ldid /usr/local/bin/
-            cd -
+            sudo apt-get install -y lld-18 2>/dev/null || \
+            sudo apt-get install -y lld-19 2>/dev/null || true
+          
+          # Find ld64.lld
+          LD64=$(ls /usr/lib/llvm-*/bin/ld64.lld /usr/bin/ld64.lld 2>/dev/null | head -1)
+          if [ -z "$LD64" ]; then
+            echo "ERROR: ld64.lld not found after install"
+            ls /usr/lib/llvm-*/bin/ 2>/dev/null | head
+            exit 1
           fi
-          ldid -h | head -2
+          echo "ld64.lld: $LD64"
+          "$LD64" --version | head -1
+          
+          # Verify adhoc_codesign support
+          "$LD64" --help 2>&1 | grep -i "adhoc\|codesign" || {
+            echo "WARN: adhoc_codesign flag not listed; will try anyway"
+          }
 
       - name: Verify sources
         run: |
+          echo "=== src/ ==="
           ls -la src/
-          test -f src/main.m || { echo "ERROR: main.m missing"; exit 1; }
-          test -f src/nyxlog.mm || { echo "ERROR: nyxlog.mm missing"; exit 1; }
+          for f in main.m nyxlog.mm nyxlog.h; do
+            test -f "src/$f" || { echo "ERROR: src/$f missing"; exit 1; }
+            echo "  ✓ $f"
+          done
+          echo ""
+          echo "=== Makefile ==="
+          test -f Makefile || { echo "ERROR: Makefile missing"; exit 1; }
+          grep -n "adhoc_codesign" Makefile || echo "WARN: adhoc_codesign not in Makefile"
 
       - name: Build
         run: make -j$(nproc)
 
       - name: Verify dylib
         run: |
+          set -e
           DYLIB=NyxClassDump.dylib
-          test -f "$DYLIB" || { echo "ERROR: dylib not built"; exit 1; }
+          test -f "$DYLIB" || { echo "ERROR: dylib not built"; ls -la; exit 1; }
           file "$DYLIB"
           ls -lh "$DYLIB"
-          lipo -archs "$DYLIB"
+          lipo -archs "$DYLIB" || true
+          
+          echo ""
+          echo "=== Mach-O verification ==="
+          python3 - <<'EOF'
+          import struct
+          with open('NyxClassDump.dylib','rb') as f: d = f.read()
+          
+          magic, cputype, _, filetype, ncmds, _, _ = struct.unpack('<IiiIIII', d[:28])
+          print(f"  magic:    0x{magic:08x} (expect 0xfeedfacf)")
+          print(f"  cputype:  0x{cputype:08x} (expect 0x0100000c = arm64)")
+          print(f"  filetype: {filetype} (expect 6 = MH_DYLIB)")
+          print(f"  size:     {len(d)} bytes")
+          
+          assert magic == 0xfeedfacf, "not Mach-O"
+          assert cputype == 0x0100000c, "not arm64"
+          assert filetype == 6, "not dylib"
+          assert len(d) > 10000, "too small"
+          
+          # Check for LC_CODE_SIGNATURE
+          pos = 32
+          found = False
+          for _ in range(ncmds):
+              cmd, sz = struct.unpack('<II', d[pos:pos+8])
+              if cmd == 0x1d:
+                  found = True
+                  break
+              pos += sz
+          print(f"  LC_CODE_SIGNATURE: {'✓ present' if found else '✗ MISSING'}")
+          assert found, "no ad-hoc signature — lld flag failed"
+          
+          print("")
+          print("✓ valid arm64 dylib with ad-hoc signature")
+          EOF
 
       - uses: actions/upload-artifact@v4
         with:

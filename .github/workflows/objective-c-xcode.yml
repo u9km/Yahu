@@ -1,0 +1,65 @@
+name: Build NyxClassDump
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q make git curl build-essential
+
+      - name: Install zig
+        run: |
+          pip install -q ziglang==0.13.0
+          ZIG=$(python3 -c "import ziglang,os;print(os.path.join(os.path.dirname(ziglang.__file__),'zig'))")
+          sudo ln -sf "$ZIG" /usr/local/bin/zig
+          zig version
+
+      - name: Install lld + ldid
+        run: |
+          sudo apt-get install -y lld 2>/dev/null || \
+            sudo apt-get install -y lld-18 2>/dev/null || true
+          if ! command -v ldid >/dev/null 2>&1; then
+            git clone --depth 1 https://github.com/ProcursusTeam/ldid /tmp/ldid
+            cd /tmp/ldid && make CXX=clang++ CC=clang
+            sudo cp ldid /usr/local/bin/
+            cd -
+          fi
+          ldid -h | head -2
+
+      - name: Verify sources
+        run: |
+          ls -la src/
+          test -f src/main.m || { echo "ERROR: main.m missing"; exit 1; }
+          test -f src/nyxlog.mm || { echo "ERROR: nyxlog.mm missing"; exit 1; }
+
+      - name: Build
+        run: make -j$(nproc)
+
+      - name: Verify dylib
+        run: |
+          DYLIB=NyxClassDump.dylib
+          test -f "$DYLIB" || { echo "ERROR: dylib not built"; exit 1; }
+          file "$DYLIB"
+          ls -lh "$DYLIB"
+          lipo -archs "$DYLIB"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NyxClassDump
+          path: NyxClassDump.dylib
+          if-no-files-found: error
